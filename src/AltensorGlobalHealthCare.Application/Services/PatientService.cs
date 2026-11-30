@@ -81,11 +81,12 @@ public class PatientService : IPatientService
 
         await _unitOfWork.SaveChangesAsync(cancellationToken);
 
-        // Notify Coordinator
+        // Notify Coordinator & confirm to Patient
         var created = await _unitOfWork.Inquiries.GetWithDetailsAsync(inquiry.Id, cancellationToken);
         if (created != null)
         {
             await _notifications.SendInquiryNotificationToCoordinatorAsync(created, cancellationToken);
+            await _notifications.SendInquiryConfirmationToPatientAsync(created, cancellationToken);
         }
 
         return new InquirySummaryDto

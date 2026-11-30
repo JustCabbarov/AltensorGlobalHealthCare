@@ -70,14 +70,19 @@ public class NotificationDispatcher : INotificationDispatcher
     {
         var coordinatorEmail = _configuration["Notifications:CoordinatorEmail"] ?? "hospitality@altensorglobalhealthcare.com";
         var subject = $"[Yeni Müraciət] {inquiry.InquiryNumber} — {inquiry.Patient?.FullName}";
+        var serviceTitle = inquiry.MedicalService?.TitleEn ?? inquiry.MedicalService?.TitleAz ?? "Qeyd edilməyib";
         var body = $"""
-            <div style="font-family: Arial, sans-serif;">
-                <h3>Yeni pasient müraciəti qəbul edildi!</h3>
-                <p><strong>Nömrə:</strong> {inquiry.InquiryNumber}</p>
+            <div style="font-family: Arial, sans-serif; max-width: 640px; margin: 0 auto; padding: 20px; border: 1px solid #e0e0e0; border-radius: 8px;">
+                <h2 style="color: #0c3a94;">Yeni pasient müraciəti qəbul edildi!</h2>
+                <p><strong>Müraciət nömrəsi:</strong> {inquiry.InquiryNumber}</p>
                 <p><strong>Pasient:</strong> {inquiry.Patient?.FullName} ({inquiry.Patient?.Email})</p>
-                <p><strong>Telefon:</strong> {inquiry.Patient?.PhoneNumber}</p>
-                <p><strong>Simptomlar:</strong> {inquiry.Symptoms}</p>
+                <p><strong>Telefon:</strong> {inquiry.Patient?.PhoneNumber ?? "Qeyd edilməyib"}</p>
+                <p><strong>Prosedur:</strong> {serviceTitle}</p>
+                <p><strong>Simptomlar / Mesaj:</strong> {inquiry.Symptoms}</p>
+                <p><strong>Əlavə qeyd:</strong> {inquiry.Description ?? "-"}</p>
                 <p><strong>Vaxt seçimi:</strong> {inquiry.PreferredTimeframe ?? "Təyin edilməyib"}</p>
+                <p><strong>Uçuş bileti:</strong> {(inquiry.NeedsAirplaneTicket ? "Bəli" : "Xeyr")} | <strong>Yerləşmə:</strong> {(inquiry.NeedsAccommodation ? "Bəli" : "Xeyr")} | <strong>Transfer:</strong> {(inquiry.NeedsAirportTransfer ? "Bəli" : "Xeyr")}</p>
+                <p><strong>Təcili:</strong> {(inquiry.IsEmergency ? "Bəli" : "Xeyr")}</p>
                 <p><strong>Sənədlər sayı:</strong> {inquiry.Documents.Count}</p>
             </div>
             """;
@@ -91,11 +96,37 @@ public class NotificationDispatcher : INotificationDispatcher
         {
             var telegramText = $"🔔 *Yeni Pasient Müraciəti!*\n\n" +
                                $"*Nömrə:* `{inquiry.InquiryNumber}`\n" +
-                               $"*Pasient:* {inquiry.Patient?.FullName}\n" +
+                               $"*Pasient:* {inquiry.Patient?.FullName} ({inquiry.Patient?.Email})\n" +
+                               $"*Prosedur:* {serviceTitle}\n" +
                                $"*Simptomlar:* {inquiry.Symptoms}\n" +
                                $"*Status:* {inquiry.Status}";
             await SendTelegramMessageAsync(telegramBotToken, telegramChatId, telegramText, cancellationToken);
         }
+    }
+
+    public async Task SendInquiryConfirmationToPatientAsync(Inquiry inquiry, CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(inquiry.Patient?.Email)) return;
+
+        var subject = $"AltensorGlobalHealthCare — Müraciətiniz qəbul edildi ({inquiry.InquiryNumber})";
+        var serviceTitle = inquiry.MedicalService?.TitleEn ?? inquiry.MedicalService?.TitleAz ?? "Tibbi konsultasiya";
+        var body = $"""
+            <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 20px; border: 1px solid #e0e0e0; border-radius: 8px;">
+                <h2 style="color: #0c3a94;">Müraciətiniz uğurla qəbul edildi!</h2>
+                <p>Hörmətli <strong>{inquiry.Patient.FullName}</strong>,</p>
+                <p>Tibbi müraciətiniz sistemdə qeydə alındı və koordinatorumuza yönləndirildi.</p>
+                <div style="background-color: #f4f7ff; padding: 14px; border-radius: 6px; margin: 16px 0;">
+                    <p style="margin: 4px 0;"><strong>Müraciət nömrəsi:</strong> {inquiry.InquiryNumber}</p>
+                    <p style="margin: 4px 0;"><strong>Prosedur:</strong> {serviceTitle}</p>
+                    <p style="margin: 4px 0;"><strong>Mesajınız:</strong> {inquiry.Symptoms}</p>
+                </div>
+                <p>Koordinatorumuz sənədlərinizi nəzərdən keçirib ən qısa zamanda sizinlə əlaqə saxlayacaq.</p>
+                <hr style="border: none; border-top: 1px solid #eee; margin: 20px 0;" />
+                <p style="color: #999; font-size: 12px;">&copy; {DateTime.UtcNow.Year} AltensorGlobalHealthCare</p>
+            </div>
+            """;
+
+        await SendEmailAsync(inquiry.Patient.Email, inquiry.Patient.FullName, subject, body, cancellationToken);
     }
 
     public async Task SendContactMessageNotificationToCoordinatorAsync(ContactMessage contactMessage, CancellationToken cancellationToken = default)
