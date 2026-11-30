@@ -12,18 +12,22 @@ namespace AltensorGlobalHealthCare.Infrastructure.Notifications;
 
 public class NotificationDispatcher : INotificationDispatcher
 {
+    private const long MaxTotalAttachmentBytes = 18L * 1024 * 1024;
     private readonly IConfiguration _configuration;
     private readonly ILogger<NotificationDispatcher> _logger;
     private readonly HttpClient _httpClient;
+    private readonly IFileStorageService _fileStorage;
 
     public NotificationDispatcher(
         IConfiguration configuration,
         ILogger<NotificationDispatcher> logger,
-        IHttpClientFactory httpClientFactory)
+        IHttpClientFactory httpClientFactory,
+        IFileStorageService fileStorage)
     {
         _configuration = configuration;
         _logger = logger;
         _httpClient = httpClientFactory.CreateClient();
+        _fileStorage = fileStorage;
     }
 
     public async Task SendVerificationCodeEmailAsync(string email, string name, string code, CancellationToken cancellationToken = default)
@@ -71,6 +75,10 @@ public class NotificationDispatcher : INotificationDispatcher
         var coordinatorEmail = _configuration["Notifications:CoordinatorEmail"] ?? "hospitality@altensorglobalhealthcare.com";
         var subject = $"[Yeni Müraciət] {inquiry.InquiryNumber} — {inquiry.Patient?.FullName}";
         var serviceTitle = inquiry.MedicalService?.TitleEn ?? inquiry.MedicalService?.TitleAz ?? "Qeyd edilməyib";
+        var docNames = inquiry.Documents.Count > 0
+            ? string.Join(", ", inquiry.Documents.Select(d => d.OriginalFileName))
+            : "Yoxdur";
+
         var body = $"""
             <div style="font-family: Arial, sans-serif; max-width: 640px; margin: 0 auto; padding: 20px; border: 1px solid #e0e0e0; border-radius: 8px;">
                 <h2 style="color: #0c3a94;">Yeni pasient müraciəti qəbul edildi!</h2>
@@ -83,11 +91,11 @@ public class NotificationDispatcher : INotificationDispatcher
                 <p><strong>Vaxt seçimi:</strong> {inquiry.PreferredTimeframe ?? "Təyin edilməyib"}</p>
                 <p><strong>Uçuş bileti:</strong> {(inquiry.NeedsAirplaneTicket ? "Bəli" : "Xeyr")} | <strong>Yerləşmə:</strong> {(inquiry.NeedsAccommodation ? "Bəli" : "Xeyr")} | <strong>Transfer:</strong> {(inquiry.NeedsAirportTransfer ? "Bəli" : "Xeyr")}</p>
                 <p><strong>Təcili:</strong> {(inquiry.IsEmergency ? "Bəli" : "Xeyr")}</p>
-                <p><strong>Sənədlər sayı:</strong> {inquiry.Documents.Count}</p>
+                <p><strong>Sənədlər ({inquiry.Documents.Count}):</strong> {docNames}</p>
             </div>
             """;
 
-        await SendEmailAsync(coordinatorEmail, "Baş Koordinator", subject, body, cancellationToken);
+        await SendEmailAsync(coordinatorEmail, "Baş Koordinator", subject, body, cancellationToken, inquiry.Documents.ToList());
 
         // Also send Telegram alert if configured
         var telegramBotToken = _configuration["Notifications:Telegram:BotToken"];
@@ -250,7 +258,13 @@ public class NotificationDispatcher : INotificationDispatcher
         }
     }
 
-    private async Task SendEmailAsync(string toEmail, string toName, string subject, string htmlBody, CancellationToken cancellationToken)
+    private async Task SendEmailAsync(
+        string toEmail,
+        string toName,
+        string subject,
+        string htmlBody,
+        CancellationToken cancellationToken,
+        IReadOnlyList<InquiryDocument>? attachments = null)
     {
         var smtpHost = _configuration["Smtp:Host"];
         if (string.IsNullOrWhiteSpace(smtpHost))
@@ -259,6 +273,7 @@ public class NotificationDispatcher : INotificationDispatcher
             return;
         }
 
+        var openedStreams = new List<Stream>();
         try
         {
             var message = new MimeMessage();
@@ -270,6 +285,38 @@ public class NotificationDispatcher : INotificationDispatcher
             message.Subject = subject;
 
             var bodyBuilder = new BodyBuilder { HtmlBody = htmlBody };
+
+            if (attachments != null && attachments.Count > 0)
+            {
+                long totalBytes = 0;
+                var skipped = new List<string>();
+                foreach (var doc in attachments)
+                {
+                    var stored = _fileStorage.GetSecureMedicalDocument(doc.StoragePath);
+                    if (stored == null) continue;
+
+                    if (totalBytes + doc.SizeBytes > MaxTotalAttachmentBytes)
+                    {
+                        await stored.Value.FileStream.DisposeAsync();
+                        skipped.Add(doc.OriginalFileName);
+                        continue;
+                    }
+
+                    openedStreams.Add(stored.Value.FileStream);
+                    var contentType = ContentType.TryParse(doc.ContentType, out var parsed)
+                        ? parsed
+                        : new ContentType("application", "octet-stream");
+
+                    await bodyBuilder.Attachments.AddAsync(doc.OriginalFileName, stored.Value.FileStream, contentType, cancellationToken);
+                    totalBytes += doc.SizeBytes;
+                }
+
+                if (skipped.Count > 0)
+                {
+                    bodyBuilder.HtmlBody += $"<p style=\"color:#b45309;font-size:12px;\">Qeyd: Aşağıdakı fayllar 18 MB email limitini aşdığı üçün əlavə edilmədi (admin paneldən yükləyə bilərsiniz): {string.Join(", ", skipped)}</p>";
+                }
+            }
+
             message.Body = bodyBuilder.ToMessageBody();
 
             using var client = new SmtpClient();
@@ -293,6 +340,13 @@ public class NotificationDispatcher : INotificationDispatcher
         catch (Exception ex)
         {
             _logger.LogError(ex, "E-poçt göndərilərkən xəta: {ToEmail}, Mövzu: {Subject}", toEmail, subject);
+        }
+        finally
+        {
+            foreach (var stream in openedStreams)
+            {
+                await stream.DisposeAsync();
+            }
         }
     }
 
